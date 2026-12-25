@@ -253,6 +253,8 @@ fn parse_config(text: &str) -> Option<Config> {
         first.id = 1;
         config.nudges.push(first);
     }
+    // cut before the id repair, which scans the whole list for every repeat
+    config.nudges.truncate(MAX_NUDGES);
     // settings and delete pick a nudge by id, so a repeated id (or a missing
     // one, which reads as 1) in a hand-edited file would change or delete
     // several at once; later repeats get fresh ids
@@ -275,7 +277,6 @@ fn parse_config(text: &str) -> Option<Config> {
 // hold a loaded file to the same limits Settings enforces; a hand-edited
 // interval of 0, say, would reopen the reminder on every tick
 fn sanitize(config: &mut Config) {
-    config.nudges.truncate(MAX_NUDGES);
     keep_if_known(&mut config.menu_bar_timer, MENU_BAR_TIMERS, default_menu_bar_timer());
     let defaults = Nudge::default();
     for nudge in &mut config.nudges {
@@ -1902,6 +1903,16 @@ mod tests {
         let config = parse_config(&text).unwrap();
         assert_eq!(config.nudges.len(), MAX_NUDGES);
         assert_eq!(config.nudges.last().unwrap().id, 8);
+    }
+
+    #[test]
+    fn nudges_past_the_limit_do_not_change_the_ids_of_those_kept() {
+        let kept: Vec<String> = (0..MAX_NUDGES).map(|n| format!(r#"{{"id":5,"message":"m{n}"}}"#)).collect();
+        let text = format!(r#"{{"nudges":[{},{{"id":900,"message":"dropped"}}]}}"#, kept.join(","));
+        let config = parse_config(&text).unwrap();
+        let loaded: Vec<(u32, String)> = config.nudges.iter().map(|n| (n.id, n.message.clone())).collect();
+        let expected: Vec<(u32, String)> = (0..MAX_NUDGES as u32).map(|n| (5 + n, format!("m{n}"))).collect();
+        assert_eq!(loaded, expected);
     }
 
     #[test]
