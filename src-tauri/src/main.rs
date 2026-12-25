@@ -9,6 +9,8 @@ mod diagnostics;
 mod key_tap;
 mod login_item;
 mod private_fs;
+#[cfg(target_os = "macos")]
+mod rest;
 mod schedule;
 
 use diagnostics::Phase;
@@ -102,6 +104,9 @@ const MAX_INTERVAL_SECS: u32 = 8 * 60 * 60;
 // a nudge due this soon comes along with a reminder that is opening, rather
 // than following it a minute later
 const JOIN_WINDOW: Duration = Duration::from_secs(60);
+
+// when the "last5" menu bar timer appears
+const LAST_MINUTES: Duration = Duration::from_secs(5 * 60);
 
 fn default_menu_bar_timer() -> String {
     "never".into()
@@ -457,6 +462,8 @@ fn overlay_state(app: &AppHandle) -> OverlayState {
 }
 
 fn broadcast(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    rest::end();
     let _ = app.emit("nudge://state", snapshot(app));
 }
 
@@ -494,10 +501,22 @@ fn menu_bar_title(mode: &str, schedule: &Schedule, now: Instant) -> Option<Strin
     let secs = schedule.soonest()?.saturating_duration_since(now).as_secs();
     let show = match mode {
         "always" => true,
-        "last5" => secs <= 5 * 60,
+        "last5" => secs <= LAST_MINUTES.as_secs(),
         _ => false,
     };
     show.then(|| hms(secs))
+}
+
+// how long before a nudge is due the clock has to tick, for the menu bar
+// countdown; the spare time is there because macOS may end a rest late
+#[cfg(any(target_os = "macos", test))]
+fn tick_lead(mode: &str) -> Duration {
+    const SPARE: Duration = Duration::from_secs(15);
+    match mode {
+        "always" => Duration::MAX,
+        "last5" => LAST_MINUTES + SPARE,
+        _ => SPARE,
+    }
 }
 
 fn refresh_tray(app: &AppHandle) {
@@ -1014,6 +1033,8 @@ fn tick_loop(app: AppHandle) {
     let mut last_wall = SystemTime::now();
     loop {
         std::thread::sleep(Duration::from_millis(500));
+        #[cfg(target_os = "macos")]
+        rest::rest(&app);
 
         let wall_delta = SystemTime::now()
             .duration_since(last_wall)
@@ -1800,6 +1821,9 @@ fn main() {
                 })
                 .build(&handle)?;
 
+            #[cfg(target_os = "macos")]
+            rest::watch(&tray);
+
             *app.state::<App>().menu.lock().unwrap() = Some(menu);
             *app.state::<App>().countdown_items.lock().unwrap() = vec![countdown];
             *app.state::<App>().toggle_item.lock().unwrap() = Some(toggle);
@@ -2294,5 +2318,42 @@ mod tests {
     fn countdown_shows_hours_from_an_hour() {
         assert_eq!(hms(3600), "1:00:00");
         assert_eq!(hms(90 * 60 + 5), "1:30:05");
+    }
+
+    #[test]
+    fn the_clock_is_ticking_whenever_the_menu_bar_shows_a_countdown() {
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        let mut schedule = super::Schedule::new();
+        schedule.on = true;
+        schedule.resume(&[(1, Duration::from_secs(1800))], now);
+        for mode in super::MENU_BAR_TIMERS {
+            for passed in 0..=1800 {
+                let at = now + Duration::from_secs(passed);
+                if super::menu_bar_title(mode, &schedule, at).is_some() {
+                    assert!(schedule.quiet_for(super::tick_lead(mode), at).is_zero(), "{mode} at {passed}s");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_rest_ends_well_before_a_nudge_is_due_or_the_countdown_appears() {
+        use std::time::{Duration, Instant};
+        // room for macOS to end a rest late
+        let late = Duration::from_secs(10);
+        let now = Instant::now();
+        let mut schedule = super::Schedule::new();
+        schedule.on = true;
+        schedule.resume(&[(1, Duration::from_secs(1800))], now);
+        for (mode, needed) in [("never", 1800), ("last5", 1500)] {
+            let needed = now + Duration::from_secs(needed);
+            let mut at = now;
+            while at < needed {
+                let rest = schedule.quiet_for(super::tick_lead(mode), at);
+                assert!(rest.is_zero() || at + rest + late <= needed, "{mode}: {rest:?} is too long");
+                at += Duration::from_secs(1);
+            }
+        }
     }
 }
