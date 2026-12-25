@@ -113,16 +113,7 @@ function renderStatus() {
   $("countdown-label").textContent = label;
   $("countdown-time").textContent = time;
   $("countdown-detail").textContent = info;
-  // jump, don't sweep, on the first render or when a new cycle starts
-  const dial = $("dial-fill");
-  const offset = DIAL * (1 - fraction);
-  const jump = !(Math.abs(offset - parseFloat(dial.style.strokeDashoffset)) <= DIAL * 0.02);
-  dial.classList.toggle("no-anim", jump);
-  dial.style.strokeDashoffset = String(offset);
-  if (jump) {
-    void dial.getBoundingClientRect();
-    dial.classList.remove("no-anim");
-  }
+  $("dial-fill").style.strokeDashoffset = String(DIAL * (1 - fraction));
 
   // the menu bar miniature mirrors what the status item shows
   const mode = state.menu_bar_timer;

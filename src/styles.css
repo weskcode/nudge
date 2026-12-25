@@ -523,9 +523,7 @@ button {
   stroke: var(--accent);
   stroke-linecap: round;
   stroke-dasharray: 175.93;
-  transition: stroke-dashoffset 1s linear, opacity var(--t-med) var(--ease-out);
 }
-.dial-fill.no-anim { transition: none; }
 .is-off .dial-fill, .nudge-off .dial-fill { opacity: 0; }
 .countdown-label, .countdown-detail { font-size: 12px; color: var(--secondary); }
 .countdown-time {
