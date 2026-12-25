@@ -1888,6 +1888,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_finished_sound_player_leaves_the_process_table() {
+        let _alone = super::diagnostics::tests::no_folders();
         let child = std::process::Command::new("true").spawn().unwrap();
         let pid = child.id().to_string();
         super::reap(Ok(child));
