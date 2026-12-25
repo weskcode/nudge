@@ -118,9 +118,6 @@ listen("nudge://overlay", (event) => renderAlso(event.payload.also))
     if (s.auto_dismiss_secs > 0) {
       document.body.classList.add("has-ring");
       document.body.style.setProperty("--break", `${s.auto_dismiss_secs}s`);
-      // jump-none empties the ring one step early, as the window can close just before the animation ends
-      const steps = Math.max(60, s.auto_dismiss_secs) + 1;
-      document.querySelector(".ring .progress").style.animationTimingFunction = `steps(${steps}, jump-none)`;
       $("overlay-hint").textContent = `Ends on its own in ${breakLabel(s.auto_dismiss_secs)}, or press any key`;
     }
 
