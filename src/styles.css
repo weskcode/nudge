@@ -102,12 +102,14 @@ body {
   stroke-linejoin: round;
 }
 
-/* break-length ring that empties as the break runs out */
+/* break-length ring that empties as the break runs out. it moves in steps because
+   WebKit repaints it on every frame of a smooth curve; overlay.js sets a step a
+   second for breaks over a minute */
 .glyph svg.ring { position: absolute; inset: -9px; width: 90px; height: 90px; transform: rotate(-90deg); }
 .glyph .ring circle { fill: none; stroke-width: 3; stroke-linecap: round; }
 .glyph .ring .track { stroke: rgba(255, 255, 255, 0.16); }
 .glyph .ring .progress { stroke: rgba(255, 255, 255, 0.9); stroke-dasharray: 270.2; }
-.has-ring .glyph .ring .progress { animation: drain var(--break, 60s) linear forwards; }
+.has-ring .glyph .ring .progress { animation: drain var(--break, 60s) steps(60) forwards; }
 @keyframes drain { from { stroke-dashoffset: 0; } to { stroke-dashoffset: 270.2; } }
 .has-ring .glyph { border-radius: 50%; }
 
