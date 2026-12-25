@@ -102,13 +102,26 @@ body {
   stroke-linejoin: round;
 }
 
-/* break-length ring that empties as the break runs out */
-.glyph svg.ring { position: absolute; inset: -9px; width: 90px; height: 90px; transform: rotate(-90deg); }
-.glyph .ring circle { fill: none; stroke-width: 3; stroke-linecap: round; }
-.glyph .ring .track { stroke: rgba(255, 255, 255, 0.16); }
-.glyph .ring .progress { stroke: rgba(255, 255, 255, 0.9); stroke-dasharray: 270.2; }
-.has-ring .glyph .ring .progress { animation: drain var(--break, 60s) linear forwards; }
-@keyframes drain { from { stroke-dashoffset: 0; } to { stroke-dashoffset: 270.2; } }
+/* break-length ring that empties as the break runs out. two half circles turn out
+   of sight, one after the other, and a round tip follows the end. only transform
+   and opacity move, because animating the stroke itself repaints it every frame */
+.glyph .ring { --ring: 90px; --line: 3; position: absolute; inset: -9px; width: var(--ring); height: var(--ring); fill: none; stroke-width: var(--line); }
+.glyph .ring circle { stroke: rgba(255, 255, 255, 0.16); }
+.glyph .progress { display: none; stroke: #fff; stroke-linecap: round; opacity: 0.9; }
+.has-ring .glyph .progress { display: block; animation: ring-end var(--break, 60s) step-end forwards; }
+.progress svg { position: absolute; top: 0; left: 0; width: var(--ring); height: var(--ring); }
+.progress .half { position: absolute; top: 0; left: 0; width: 50%; height: 100%; overflow: hidden; stroke-linecap: butt; }
+/* the halves overlap a little, so no gap shows where they meet */
+.progress .first { width: calc(50% + 1px); }
+.progress .second { left: 50%; }
+.progress .second svg { left: auto; right: 0; }
+.progress .first svg { animation: ring-first var(--break, 60s) linear forwards; }
+.progress .second svg { animation: ring-second var(--break, 60s) linear forwards; }
+.progress .tip { animation: ring-tip var(--break, 60s) linear forwards; }
+@keyframes ring-first { from { transform: rotate(0deg); opacity: 1; } 50% { transform: rotate(-180deg); opacity: 1; } 50.01%, to { transform: rotate(-180deg); opacity: 0; } }
+@keyframes ring-second { from, 50% { transform: rotate(0deg); } to { transform: rotate(-180deg); } }
+@keyframes ring-tip { from { transform: rotate(0deg); } to { transform: rotate(-360deg); } }
+@keyframes ring-end { to { opacity: 0; } }
 .has-ring .glyph { border-radius: 50%; }
 
 /* layouts: classic floats on the tint, card gathers everything on one glass
@@ -131,10 +144,7 @@ body {
   background: radial-gradient(circle at 50% 30%, rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0.06) 70%);
 }
 .layout-ring .glyph svg.figure { width: 64px; height: 64px; stroke-width: 1.6; }
-.layout-ring .glyph svg.ring { inset: -16px; width: 180px; height: 180px; }
-.layout-ring .glyph .ring circle { stroke-width: 2.5; }
-/* without a break length there is nothing to count down; keep only the track */
-.layout-ring:not(.has-ring) .ring .progress { display: none; }
+.layout-ring .glyph .ring { --ring: 180px; --line: 2.5; inset: -16px; }
 
 #overlay-text {
   font-weight: 600;
