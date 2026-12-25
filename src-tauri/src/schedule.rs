@@ -4,6 +4,10 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+// the longest the clock rests, in case what should have ended the rest never came
+#[cfg(any(target_os = "macos", test))]
+const MAX_REST: Duration = Duration::from_secs(30);
+
 // the reminder on screen wears one nudge's look and answers every nudge in
 // `due`; a preview answers none, so dismissing it restarts nothing
 pub struct Showing {
@@ -181,6 +185,18 @@ impl Schedule {
         self.next.values().min().copied()
     }
 
+    // how long nothing here needs the clock: zero while a reminder is up or a
+    // nudge is due within `lead`
+    #[cfg(any(target_os = "macos", test))]
+    pub fn quiet_for(&self, lead: Duration, now: Instant) -> Duration {
+        if self.showing.is_some() {
+            return Duration::ZERO;
+        }
+        self.soonest().map_or(MAX_REST, |at| {
+            at.saturating_duration_since(now).saturating_sub(lead).min(MAX_REST)
+        })
+    }
+
     // seconds until a nudge fires: 0 while it is on screen, -1 when it has no timer
     pub fn remaining(&self, id: u32, now: Instant) -> i64 {
         if self.is_due_on_screen(id) {
@@ -308,6 +324,28 @@ mod tests {
         assert_eq!(schedule.remaining(1, now), 0);
         assert_eq!(schedule.remaining(2, now), 0);
         assert_eq!(schedule.remaining(3, now), 900);
+    }
+
+    #[test]
+    fn the_clock_rests_only_while_nothing_is_near() {
+        let now = Instant::now();
+        let secs = Duration::from_secs;
+        let lead = secs(15);
+        let mut schedule = on_with(now, &[(1, 1800), (2, 40)]);
+        // the soonest nudge decides, and the clock is back before it is due
+        assert_eq!(schedule.quiet_for(lead, now), secs(25));
+        assert_eq!(schedule.quiet_for(lead, now + secs(25)), Duration::ZERO);
+        assert_eq!(schedule.quiet_for(lead, now + secs(100)), Duration::ZERO, "overdue");
+        schedule.pause(&[1, 2], now + secs(3600));
+        assert_eq!(schedule.quiet_for(lead, now), secs(30), "never longer than half a minute");
+        schedule.resume(&[(3, secs(20))], now);
+        assert_eq!(schedule.quiet_for(lead, now), secs(30), "held back by the pause");
+        schedule.restart(&[(3, secs(20))], now);
+        assert_eq!(schedule.quiet_for(lead, now), secs(5));
+        schedule.open(showing(3, vec![3], now));
+        assert_eq!(schedule.quiet_for(lead, now), Duration::ZERO, "a reminder is up");
+        schedule.close();
+        assert_eq!(schedule.quiet_for(lead, now), secs(30), "nothing is scheduled");
     }
 
     #[test]
