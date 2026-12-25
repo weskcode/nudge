@@ -1759,9 +1759,9 @@ fn test_hook(app: &tauri::AppHandle) {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
-    use std::sync::Mutex;
+    use std::sync::{Condvar, Mutex};
 
     // the process-wide counters and hook are shared by the tests that use them
     static GLOBAL: Mutex<()> = Mutex::new(());
@@ -1772,6 +1772,18 @@ mod tests {
 
     fn off_on_disk(dir: &Path) -> bool {
         pref_markers(dir).iter().all(|marker| marker.exists())
+    }
+
+    // a process being started briefly shares every open file, so a lock let go
+    // at that moment stays held. this counts the test folders that may hold one
+    static FOLDERS: Mutex<usize> = Mutex::new(0);
+    static FOLDER_GONE: Condvar = Condvar::new();
+
+    // a test that starts a process holds this until the process has ended
+    #[cfg(unix)]
+    pub fn no_folders() -> std::sync::MutexGuard<'static, usize> {
+        let folders = FOLDERS.lock().unwrap_or_else(PoisonError::into_inner);
+        FOLDER_GONE.wait_while(folders, |count| *count > 0).unwrap_or_else(PoisonError::into_inner)
     }
 
     // a test's folder: what is kept beside it goes with it, even when the test fails
@@ -1793,6 +1805,8 @@ mod tests {
     impl Drop for TempDir {
         fn drop(&mut self) {
             clear(&self.0);
+            *FOLDERS.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+            FOLDER_GONE.notify_all();
         }
     }
 
@@ -1809,6 +1823,7 @@ mod tests {
     fn temp(name: &str) -> TempDir {
         let dir = std::env::temp_dir().join(format!("nudge-diag-{name}-{}", std::process::id()));
         clear(&dir);
+        *FOLDERS.lock().unwrap_or_else(PoisonError::into_inner) += 1;
         TempDir(dir)
     }
 

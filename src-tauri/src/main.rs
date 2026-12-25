@@ -169,13 +169,21 @@ struct App {
     toggle_item: Mutex<Option<MenuItem<Wry>>>,
     tray: Mutex<Option<TrayIcon<Wry>>>,
     pause_menu: Mutex<Option<Submenu<Wry>>>,
-    last_label: Mutex<String>,
+    last_tray: Mutex<Option<TrayView>>,
     problems: Mutex<Problems>,
     // the last nudge deleted, for Undo
     deleted: Mutex<Option<Deleted>>,
     // each reminder window's fade: a counter that stops an earlier fade when a
     // newer one starts (0 = never faded), and the opacity it last set
     fades: Mutex<HashMap<String, (u64, f64)>>,
+}
+
+// what the tray icon and its menu last showed
+#[derive(Clone, PartialEq)]
+struct TrayView {
+    enabled: bool,
+    lines: Vec<String>,
+    title: String,
 }
 
 struct Deleted {
@@ -206,10 +214,8 @@ impl Problems {
             Some(format!(
                 "Your settings file couldn’t be read, so Nudge started with the defaults. The old file is kept as {name}."
             ))
-        } else if let Some(text) = &self.login_item {
-            Some(text.clone())
         } else {
-            None
+            self.login_item.clone()
         }
     }
 }
@@ -512,23 +518,27 @@ fn refresh_tray(app: &AppHandle) {
     };
     let names: Vec<(u32, &str)> = messages.iter().map(|(id, m)| (*id, m.as_str())).collect();
     let now = Instant::now();
-    let (enabled, lines, title) = {
+    let view = {
         let _wait = diagnostics::span(Phase::TraySchedule);
         let schedule = state.schedule.lock().unwrap();
-        let title = menu_bar_title(&mode, &schedule, now);
-        (schedule.on, schedule.menu_lines(&names, now), title)
+        TrayView {
+            enabled: schedule.on,
+            lines: schedule.menu_lines(&names, now),
+            // empty, not None: on macOS None leaves the last countdown up
+            title: menu_bar_title(&mode, &schedule, now).unwrap_or_default(),
+        }
     };
-    // the title and on/off state are part of the cache key so mode changes and
-    // the end of a preview (same label, reminders now off) apply immediately
-    let text = format!("{}|{}|{}", enabled, lines.join("\n"), title.clone().unwrap_or_default());
-
-    {
-        let mut last = state.last_label.lock().unwrap();
-        if *last == text {
+    let last = {
+        let mut last = state.last_tray.lock().unwrap();
+        if last.as_ref() == Some(&view) {
             return;
         }
-        *last = text.clone();
-    }
+        last.replace(view.clone())
+    };
+    let TrayView { enabled, lines, title } = view;
+    // the countdown changes every second, the rest rarely
+    let switched = last.as_ref().map(|last| last.enabled) != Some(enabled);
+    let retitled = last.as_ref().map(|last| &last.title) != Some(&title);
 
     // clone the handles and drop the guards first: each setter below blocks
     // until the main thread runs it, and the main thread may be waiting on
@@ -548,14 +558,14 @@ fn refresh_tray(app: &AppHandle) {
         let _ = item.set_text(line);
     }
     *state.countdown_items.lock().unwrap() = items;
-    if let Some(item) = toggle {
+    if let Some(item) = toggle.filter(|_| switched) {
         let _ = item.set_text(if enabled {
             "Turn Reminders Off"
         } else {
             "Turn Reminders On"
         });
     }
-    if let Some(menu) = pause {
+    if let Some(menu) = pause.filter(|_| switched) {
         // pausing only makes sense while reminders are on
         let _ = menu.set_enabled(enabled);
     }
@@ -563,16 +573,23 @@ fn refresh_tray(app: &AppHandle) {
     let _icon_step = diagnostics::span(Phase::TrayIcon);
     if let Some(tray) = tray {
         let _ = tray.set_tooltip(lines.first());
-        // an empty title, not None: on macOS None leaves the last countdown up
-        let _ = tray.set_title(Some(title.as_deref().unwrap_or("")));
-        let icon = if enabled {
-            tauri::include_image!("icons/tray-on.png")
-        } else {
-            tauri::include_image!("icons/tray-off.png")
-        };
-        // plain set_icon clears the template flag on macOS, which leaves the
-        // bell black on a dark menu bar
-        let _ = tray.set_icon_with_as_template(Some(icon), cfg!(target_os = "macos"));
+        if retitled {
+            let _ = tray.set_title(Some(&title));
+        }
+        // each set encodes a new image, too much work to repeat every second
+        if switched {
+            let icon = if enabled {
+                tauri::include_image!("icons/tray-on.png")
+            } else {
+                tauri::include_image!("icons/tray-off.png")
+            };
+            // plain set_icon clears the template flag on macOS, which leaves the
+            // bell black on a dark menu bar
+            if tray.set_icon_with_as_template(Some(icon), cfg!(target_os = "macos")).is_err() {
+                // Windows refuses while Explorer restarts; the next refresh tries again
+                *state.last_tray.lock().unwrap() = None;
+            }
+        }
     }
 }
 
@@ -1092,7 +1109,7 @@ fn play_sound(name: &str) {
         let path = format!("/System/Library/Sounds/{file}.aiff");
         // opened, not stat-ed, so the privacy manifest only has to cover the app's own folder
         if fs::File::open(&path).is_ok() {
-            let _ = ProcCommand::new("afplay").arg(path).spawn();
+            reap(ProcCommand::new("afplay").arg(path).spawn());
             return;
         }
     }
@@ -1120,7 +1137,16 @@ fn play_sound(name: &str) {
                 ProcCommand::new("aplay").arg(&path_string).spawn()
             })
         };
-        let _ = result;
+        reap(result);
+    }
+}
+
+// a child nobody waits for stays in the process table until Nudge quits
+fn reap(child: std::io::Result<std::process::Child>) {
+    if let Ok(mut child) = child {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
     }
 }
 
@@ -1226,10 +1252,8 @@ fn launch(url: &str) -> Result<(), String> {
 // reported, and it is reaped on its own thread
 #[cfg(not(any(target_os = "macos", windows)))]
 fn launch(url: &str) -> Result<(), String> {
-    let mut child = ProcCommand::new("xdg-open").arg(url).spawn().map_err(|error| error.to_string())?;
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
+    let child = ProcCommand::new("xdg-open").arg(url).spawn().map_err(|error| error.to_string())?;
+    reap(Ok(child));
     Ok(())
 }
 
@@ -1640,7 +1664,7 @@ fn main() {
             toggle_item: Mutex::new(None),
             tray: Mutex::new(None),
             pause_menu: Mutex::new(None),
-            last_label: Mutex::new(String::new()),
+            last_tray: Mutex::new(None),
             problems: Mutex::new(Problems::default()),
             deleted: Mutex::new(None),
             fades: Mutex::new(HashMap::new()),
@@ -1860,6 +1884,21 @@ mod tests {
         Config, Nudge, NudgeState, OverlayState, PublicState, MAX_NUDGES,
     };
     use serde::Deserialize;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_finished_sound_player_leaves_the_process_table() {
+        let _alone = super::diagnostics::tests::no_folders();
+        let child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id().to_string();
+        super::reap(Ok(child));
+        let listed = || std::process::Command::new("ps").args(["-p", &pid]).output().unwrap().status.success();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while listed() {
+            assert!(std::time::Instant::now() < deadline, "process {pid} is still listed");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
 
     #[test]
     fn values_from_the_file_are_held_to_what_settings_allows() {

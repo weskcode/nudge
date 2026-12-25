@@ -108,7 +108,10 @@ function renderStatus() {
     fraction = 0;
   }
 
-  if ($("status-title").textContent !== title) $("status-title").textContent = title;
+  if ($("status-title").textContent !== title) {
+    $("status-title").textContent = title;
+    $("status-title").title = title; // a long name is cut off
+  }
   $("status-detail").textContent = detail;
   $("countdown-label").textContent = label;
   $("countdown-time").textContent = time;
